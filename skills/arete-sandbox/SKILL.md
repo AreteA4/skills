@@ -140,6 +140,12 @@ is, but checked. The choice is echoed in `plan.resolved.<field>`: `address`,
 `kind`, `source` (`"agent"` or `"auto"`) and `why`. Many functions start
 from just a mint and an amount.
 
+A mint can have several such accounts (one reserve per Kamino market), and
+the ranking can change between calls. When the user names a market, pool,
+reserve or vault, pass it. Check `plan.resolved` in a passing preview; when
+the resolved account is part of what the user authorized, put its address
+in the input and preview again, so the invoke cannot pick another.
+
 An `amount` is `{ "ui": "0.1" }` in whole units of the field's `units`
 token, `{ "raw": "100000000" }` in base units, or a bare integer in base
 units. A bare decimal string such as `"0.1"` is refused, like any input that
@@ -160,7 +166,8 @@ Kamino Lend (`KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD`) deposit:
 
 - `transactions.obligation.deposit`, `.withdraw`, `.borrow`, `.repay` take
   `mint` and `amount` (`units`: that token); `reserve` (still accepted) and
-  `market` are optional. `withdraw` and `repay` also take `"max"`.
+  `market` are optional: add one when the user names the market.
+  `withdraw` and `repay` also take `"max"`.
 - Kamino Vault `transactions.vault.*` take `mint` (`vault` optional); Kamino
   Farms `transactions.rewards.harvest` takes no input or a `mint`.
 - A deposit creates the obligation, the user metadata and the reserve's
@@ -347,8 +354,11 @@ it names the a4 command or MCP tool to run. Before anything is built, the
 | `sandbox-plan-resolve-ambiguous`          | Pick one of the candidates and pass it       |
 | `sandbox-plan-jupiter-unavailable`        | Retry                                        |
 
-A Kamino Lend withdraw, borrow or repay before the wallet has an obligation
-is refused: deposit first.
+A Kamino Lend withdraw, borrow or repay is refused when the wallet has no
+obligation in that market. Check that you named the intended market and look
+for the obligation in `sandbox_holdings`, then report the refusal. Never
+deposit to make it pass unless the user explicitly authorizes the token,
+market and amount.
 
 Never try to get funds to an address the rules do not allow, change an
 authority or delegate, or split an action to slip under a limit.
@@ -356,11 +366,14 @@ authority or delegate, or split an action to slip under a limit.
 ## What the rules do not decide
 
 The rules decide where funds may go, not whether a trade is good. Price,
-slippage within what the owner allowed, and losses are yours to manage. Exits
-are allowed: you may always sell a token the sandbox bought. The one
-exception is MetaDAO redeem: it is off by default and is not split's way
-out. While a proposal is pending, merge is the exit; after it resolves,
-redeem needs the owner to turn it on.
+slippage within what the owner allowed, and losses are yours to manage.
+
+Exits depend on the current rules. The rules builder turns a program's way
+out on with its way in, but an owner's custom rules can leave it out. Before
+opening a position, check in `sandbox_rules` that its exit (a sell,
+withdraw or close) is allowed, and say so if it is not. MetaDAO redeem is
+off by default and is not split's way out: while a proposal is pending,
+merge is the exit; after it resolves, redeem needs the owner to turn it on.
 
 ## Reading through the sandbox
 
