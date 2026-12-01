@@ -2,7 +2,7 @@
 name: arete-sandbox
 description: Act from an Arete sandbox, a funded Solana wallet the agent uses without holding its key, inside rules its owner signed. Use when the sandbox_* MCP tools are listed, or when the user asks the agent to choose a sandbox, trade, swap, lend or deposit (Kamino Lend and similar), withdraw, check a sandbox's balance, holdings, rules or history, read program accounts or live views through a sandbox, or explain a sandbox refusal. Covers listing and selecting sandboxes, the discover → preview → invoke loop, program functions that plan a whole action, finding accounts, refusals and retries, sandbox-scoped reads, and a4 sandbox. Do not use for protocol steps, dev environments or app wallets; use arete-protocols or arete-programs for those.
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
   min-cli: ">=0.61.0"
 ---
 
@@ -77,7 +77,8 @@ share the saved choice with `a4 mcp` started in the same folder.
    pair, reserve or vault) by the addresses it holds.
 4. `sandbox_preview` with the action and arguments. It runs every check and
    signs nothing. It returns `pass` with what the wallet would lose, or the
-   refusal.
+   refusal. With `pass: false` and no refusal, read `warnings[]` (see
+   Refusals).
 5. `sandbox_invoke` with the same arguments. It is the only tool that moves
    funds.
 
@@ -96,9 +97,10 @@ before you run anything they did not explicitly ask for.
   4096 bytes and 64 accounts for v1 (the default), 1232 bytes for v0. The
   sandbox wallet is the only signer.
 - `program`, in `invoke` and `call`, is the base58 program id or a name: the
-  display name, the IDL name (`kamino_lending`, `pump_amm`) or the baseline
-  name. Case, spaces, `-` and `_` are ignored. An unknown or ambiguous name
-  is refused with `sandbox-intent-invalid` and `candidates`: pick one.
+  catalog display name, the IDL name (`kamino_lending`, `pump_amm`), a
+  registry alias (`klend`, `raydium-cp-swap`) or the baseline name. Case,
+  spaces, `-` and `_` are ignored. An unknown or ambiguous name is refused
+  with `sandbox-intent-invalid` and `candidates`, the close matches: pick one.
 - `call` needs the `invoke` grant. Older a4 releases do not offer it; then
   use `invoke`, following the order in the refusals.
 - Accounts with a `fill` in `sandbox_rules` can be left out (see Finding
@@ -125,11 +127,24 @@ schema instead of guessing the input:
 
 - `fields`: each with `name`, `type` (`pubkey`, `amount`, `bool`, `string`,
   an integer width or `enum`) and `required`, and where they apply `fill`
-  (`wallet`: leave it out), `units` (the token a `ui` amount is in),
-  `default`, `values` (literals besides the type, such as `"max"`) and
-  `variants` (the strings an `enum` takes).
+  (`wallet`: leave it out; `resolve`: see below), `units` (the token a `ui`
+  amount is in), `default`, `values` (literals besides the type, such as
+  `"max"`) and `variants` (the strings an `enum` takes).
 - `unknownFields`: `refused` (a field the schema does not list is an error)
   or `ignored`.
+
+A field with `fill: "resolve"` (`required: false`) can be left out: Arete
+finds the account (pool, market, reserve, bank, vault, farm or launch) from
+the mints you give, deepest liquidity first. An account you give is used as
+is, but checked. The choice is echoed in `plan.resolved.<field>`: `address`,
+`kind`, `source` (`"agent"` or `"auto"`) and `why`. Many functions start
+from just a mint and an amount.
+
+A mint can have several such accounts (one reserve per Kamino market), and
+the ranking can change between calls. When the user names a market, pool,
+reserve or vault, pass it. Check `plan.resolved` in a passing preview; when
+the resolved account is part of what the user authorized, put its address
+in the input and preview again, so the invoke cannot pick another.
 
 An `amount` is `{ "ui": "0.1" }` in whole units of the field's `units`
 token, `{ "raw": "100000000" }` in base units, or a bare integer in base
@@ -144,14 +159,17 @@ Kamino Lend (`KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD`) deposit:
   "args": {
     "program": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
     "function": "transactions.obligation.deposit",
-    "input": { "reserve": "<reserve address>", "amount": { "ui": "0.1" } }
+    "input": { "mint": "<token mint>", "amount": { "ui": "0.1" } }
   }
 }
 ```
 
 - `transactions.obligation.deposit`, `.withdraw`, `.borrow`, `.repay` take
-  `reserve` and `amount` (`units`: the reserve's token); `withdraw` and
-  `repay` also take `"max"`. The optional fields are in `input`.
+  `mint` and `amount` (`units`: that token); `reserve` (still accepted) and
+  `market` are optional: add one when the user names the market.
+  `withdraw` and `repay` also take `"max"`.
+- Kamino Vault `transactions.vault.*` take `mint` (`vault` optional); Kamino
+  Farms `transactions.rewards.harvest` takes no input or a `mint`.
 - A deposit creates the obligation, the user metadata and the reserve's
   farm state when they are missing, refreshes the reserves and the
   obligation, and wraps SOL from the wallet for a SOL reserve. It works for
@@ -230,36 +248,28 @@ Arete resolves Orca Whirlpool and Raydium CLMM tick arrays and Meteora DLMM
 bin arrays itself, from live state, at preview and at invoke: leave them
 out. Other accounts that depend on live state or on the direction of a trade
 (which vault is the input) stay yours. Take them from the venue's quote or
-API just before you act, or use a Jupiter route (see Swaps).
+API just before you act, or use a function that plans them (see Swaps).
 
 ## Swaps
 
-There is no swap action. A swap is an `invoke` of the instructions that make
-it, checked like any other:
+There is no swap action: swap through the venue itself.
 
-1. Resolve the venue.
-   - A venue's own instructions, when you know the pool: Pump.fun
-     `buy`/`sell` on the bonding curve, PumpSwap (pump-amm) `buy`/`sell`
-     for a Pump.fun coin that has graduated, or a DEX's own swap
-     instruction. Prefer this when it is enough.
-   - A Jupiter route, for the best price across venues. When the rules
-     allow one, `sandbox_rules` carries a `jupiterSwap` guide: `buildUrl`
-     (Jupiter Swap API v2 `/build`), a `query` with the sandbox wallet as
-     taker and payer, `transactionVersion=1`, `maxAccounts=50`,
-     `wrapAndUnwrapSol=true` and `dexes` limited to the venues the rules
-     allow, and `steps`. Follow it instead of a quote and
-     `/swap-instructions`, and send the route as one `invoke`.
-2. Write the `invoke`: each instruction named as `sandbox_rules` lists it
-   (Jupiter's swap is one of its listed instructions, such as `route_v2`),
-   `args` decoded from the instruction data with the IDL types
-   `sandbox_rules` gives, the named accounts, and the route's extra accounts
-   in `remainingAccounts`. Setup such as creating a token account or wrapping
-   SOL is baseline: put it in the same action, in order.
-3. `sandbox_preview` with `action: "invoke"` until it passes, then
-   `sandbox_invoke` with the same arguments.
+1. Prefer a `call` of a swap function the venue's program lists in
+   `sandbox_rules` without `missingInstructions`. Arete plans it, wrapping
+   SOL and account setup included. Jupiter lists `transactions.swap.exactIn`
+   and `transactions.swap.exactOut`: `inputMint`, `outputMint`, `amount` (in
+   the input mint for `exactIn`, the output mint for `exactOut`) and optional
+   `slippageBps` (default 50). Arete fetches the route itself, limited to the
+   venues the rules allow; never pass venues or a route.
+2. Only when no swap function is callable and the rules allow the venue's own
+   instructions, send one `invoke` of them, such as PumpSwap (pump-amm)
+   `buy`/`sell` for a coin that has left its bonding curve.
+3. Preview first, then invoke with the same arguments.
 
-If a preview refuses a venue's program or instruction, the rules do not
-allow it: try a venue they do allow, or tell the owner what to enable.
+The venue, and any other program beyond the baseline, must be enabled. The
+baseline already covers creating your own token accounts and wrapping or
+unwrapping SOL. If a preview refuses a venue's program or instruction, try a
+venue the rules allow, or tell the owner what to enable.
 
 ## Exactly once
 
@@ -304,6 +314,24 @@ names the `rule` and what triggered it (`program`, `instruction`, `mint`,
 - `sandbox-guard-trial-failed`: the transaction fails when run; check
   accounts and amounts against `sandbox_rules` and `sandbox_holdings`.
 - `sandbox-paused`: stop and tell the user; only the owner can resume.
+- `sandbox-signer-refused`: the signing policy refused it. `policyRule` names
+  the rule, with `observed`, `limit` and `hint`; `policyUpdatePending: true`
+  means the owner must sign a policy update. Tell the owner.
+- A preview whose guard passes but whose signer would not sign has
+  `pass: false` and `warnings[]` (`sandbox-signer-policy-would-refuse`,
+  `sandbox-signer-removed`, `sandbox-signer-policy-unknown`): do not invoke;
+  tell the owner.
+- `sandbox-instruction-refused`, `sandbox-guard-instruction-refused`: refused
+  whatever the rules say, such as a raw Stake `Initialize`, `Authorize` or
+  `SetLockup` naming anyone but the wallet (use the Stake functions), or a
+  Kamino Lend repay of an obligation the wallet does not own.
+- `sandbox-close-destination-refused`, `sandbox-guard-close-destination`: a
+  token account close may only pay out to the sandbox wallet.
+- `sandbox-signing-paused` (retryable, HTTP 503 with `Retry-After`): Arete
+  paused all signing. Reads and previews still work; wait, then retry as in
+  Exactly once.
+- `sandbox-guard-lease-timeout`, `sandbox-guard-fork-unavailable`,
+  `sandbox-chain-unavailable`: retryable; wait `retryAfterSeconds`.
 
 A refused `call` reports `stages` (each stage it passed, then the one that
 refused it), `failedStage` and `plan` (as far as it got). Follow its `hint`:
@@ -317,6 +345,20 @@ it names the a4 command or MCP tool to run. Before anything is built, the
 | `sandbox-plan-pool-no-liquidity`          | Pick another pool                            |
 | `sandbox-plan-seat-not-claimed`           | Run `transactions.market.setUpTrader` first  |
 | `sandbox-plan-amount-below-minimum`       | Raise the amount to at least `minimumAmount` |
+| `sandbox-plan-resolve-account-missing`    | Fix the account you passed                   |
+| `sandbox-plan-resolve-wrong-program`      | Fix the account you passed                   |
+| `sandbox-plan-resolve-wrong-type`         | Fix the account you passed                   |
+| `sandbox-plan-resolve-mints-mismatch`     | Fix the account you passed                   |
+| `sandbox-plan-resolve-mint-missing`       | Give the mint                                |
+| `sandbox-plan-no-<kind>-for-mints`        | Nothing of that kind exists for those mints  |
+| `sandbox-plan-resolve-ambiguous`          | Pick one of the candidates and pass it       |
+| `sandbox-plan-jupiter-unavailable`        | Retry                                        |
+
+A Kamino Lend withdraw, borrow or repay is refused when the wallet has no
+obligation in that market. Check that you named the intended market and look
+for the obligation in `sandbox_holdings`, then report the refusal. Never
+deposit to make it pass unless the user explicitly authorizes the token,
+market and amount.
 
 Never try to get funds to an address the rules do not allow, change an
 authority or delegate, or split an action to slip under a limit.
@@ -324,8 +366,14 @@ authority or delegate, or split an action to slip under a limit.
 ## What the rules do not decide
 
 The rules decide where funds may go, not whether a trade is good. Price,
-slippage within what the owner allowed, and losses are yours to manage. Exits
-are always allowed: you may always sell a token the sandbox bought.
+slippage within what the owner allowed, and losses are yours to manage.
+
+Exits depend on the current rules. The rules builder turns a program's way
+out on with its way in, but an owner's custom rules can leave it out. Before
+opening a position, check in `sandbox_rules` that its exit (a sell,
+withdraw or close) is allowed, and say so if it is not. MetaDAO redeem is
+off by default and is not split's way out: while a proposal is pending,
+merge is the exit; after it resolves, redeem needs the owner to turn it on.
 
 ## Reading through the sandbox
 
