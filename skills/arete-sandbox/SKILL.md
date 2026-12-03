@@ -57,7 +57,7 @@ the task is for.
 | `sandbox-none-granted`       | Nothing granted yet: ask the owner to grant this agent a sandbox           |
 | `sandbox-unknown`            | The `sandbox` you passed matches no grant: check `sandbox_list`            |
 | `sandbox-paused`             | Every grant is paused: tell the user; only the owner can resume            |
-| `sandbox-not-configured`     | The API cannot list grants (older server): pass a sandbox id               |
+| `sandbox-not-configured`     | Older server, cannot list grants: pass a known sandbox id as `sandbox`     |
 
 From a shell, `a4 sandbox list` and `a4 sandbox use <id|name>` do the same and
 share the saved choice with `a4 mcp` started in the same folder.
@@ -90,17 +90,23 @@ before you run anything they did not explicitly ask for.
 A preview is one action, checked against the chain as it is now. It signs
 nothing and persists nothing: the next preview, `sandbox_holdings` and
 `sandbox_status` still see live on-chain state, not what an earlier preview
-would have left. There is no way to preview several dependent steps
-together; do not invent a flag or argument for it.
+would have left. `sandbox_preview` and `a4 sandbox preview` take one action
+each; do not invent a flag or argument that runs several steps together.
 
 So a passing deposit preview does not make a borrow, repay or withdraw
 preview pass on a wallet with no obligation: that preview still fails at
 plan. For a flow whose later step needs state an earlier step creates (a
 first deposit creating the obligation, then a borrow):
 
-1. preview the earlier step, then invoke it once the user has authorized it,
-   then preview the next step against the new chain state; or
-2. use a wallet that already has that state on-chain.
+1. preview the earlier step and invoke it once the user has authorized it;
+2. confirm it landed: the invoke result says so, or, after a timeout or an
+   unclear result, `sandbox_action` with its `idempotencyKey` shows it
+   landed (see Exactly once). Until then, a preview that still finds no
+   obligation does not mean the deposit failed: look it up instead of
+   running it again;
+3. only then preview the next step against the new chain state.
+
+Or use a wallet that already has that state on-chain.
 
 Never deposit just to make a later preview pass unless the user explicitly
 authorizes the token, market and amount.
@@ -302,16 +308,18 @@ SPL Token and Token-2022 list `transactions.tokenAccount.createAssociated`,
 
 - `transactions.tokenAccount.createAssociated`: the wallet's usual
   associated token account. Give `mint`; `owner` and `payer` are the wallet
-  and can be left out. Prefer it unless a seeded address is required.
+  and can be left out. Prefer it unless a seeded address is required. For a
+  Token-2022 mint, the associated token program sizes the account from the
+  mint and initializes ImmutableOwner itself: there is nothing to add.
 - `transactions.tokenAccount.createWithSeed`: only when the user needs a
   second wallet-owned token account beside the associated one. Give `seed`
   (at most 32 bytes, not yet used for that token program) and `mint`.
   `payer` and `owner` are the wallet and can be left out. Leave
   `rentLamports` out: Arete reads the rent-exempt minimum from the chain.
-- Token-2022: leave `immutableOwner` out (it adds `initializeImmutableOwner`,
-  refused unless the owner's rules name that instruction) and leave `space`
-  out. For a mint that needs room in each account, such as a transfer-fee
-  mint, pass `reserveExtensions: ["TransferFeeAmount"]`.
+  For Token-2022, leave `space` out, and leave `immutableOwner` out (it adds
+  `initializeImmutableOwner`, refused unless the owner's rules name that
+  instruction). For a mint that needs room in each account, such as a
+  transfer-fee mint, pass `reserveExtensions: ["TransferFeeAmount"]`.
 
 The baseline lists these programs so their instructions can run, but grants
 none of their functions until the owner's rules name the function. A
@@ -481,8 +489,13 @@ a4 version                                 # client version and API build, for b
 
 Each `a4 sandbox` command takes `--sandbox <id|name>` for that command
 alone. A grant or permission refusal exits 77 (with `--json` the body is
-unchanged). `sandbox-selection-required` and `sandbox-not-configured` exit 1:
-pass `--sandbox` or run `a4 sandbox use`.
+unchanged). Selection problems exit 1:
+
+- `sandbox-selection-required`: run `a4 sandbox list`, then
+  `a4 sandbox use <id|name>`, or pass `--sandbox <id|name>`.
+- `sandbox-not-configured`: the server cannot list grants, so listing and
+  names do not help. Pass `--sandbox <id>` with the sandbox id you were
+  given; if you have none, ask the owner for it.
 
 Holdings list SOL, tokens and program positions: decoded Kamino and Save
 obligations, volume accumulators and Kamino vault shares (`shareOf`).
