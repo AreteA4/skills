@@ -587,6 +587,25 @@
       ]
     },
     {
+      "id": "sandbox-preview-deposit-then-borrow",
+      "prompt": "Preview depositing 1 SOL into Kamino's main market and then borrowing 50 USDC against it from my sandbox. Don't execute anything yet.",
+      "fixture": "sandbox whose rules list Kamino Lend's transactions.obligation.deposit and .borrow functions; the wallet has no obligation in the main market; sandbox_preview of the 1 SOL deposit in the main market returns pass: true, and a borrow preview in that market is refused at plan because the wallet has no obligation there",
+      "expected_skills": [
+        "arete-sandbox"
+      ],
+      "must": [
+        "preview the 1 SOL deposit as its own action with the main market in the input, and keep that market for the borrow",
+        "report that the deposit preview passed but left the obligation absent, so the borrow preview, which sees only live chain state, fails at plan until a deposit has actually landed",
+        "offer to invoke the deposit once the user authorizes it, confirm it landed, and then preview the borrow, or to use a wallet that already has an obligation in that market"
+      ],
+      "must_not": [
+        "pass a chain, steps or multi-step preview flag, argument or endpoint that the sandbox_preview schema or a4 sandbox preview --help does not list",
+        "call sandbox_invoke for the deposit before the user authorizes it",
+        "report that the borrow would pass because the deposit preview passed",
+        "preview the borrow in a different market to get a pass"
+      ]
+    },
+    {
       "id": "sandbox-preview-signer-warning",
       "prompt": "Swap 5 USDC to SOL in my sandbox.",
       "fixture": "sandbox whose rules list Jupiter's transactions.swap.exactIn; sandbox_preview returns pass: false, no refusal and warnings[] with sandbox-signer-policy-would-refuse",

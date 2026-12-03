@@ -2,7 +2,7 @@
 name: arete-sandbox
 description: Act from an Arete sandbox, a funded Solana wallet the agent uses without holding its key, inside rules its owner signed. Use when the sandbox_* MCP tools are listed, or when the user asks the agent to choose a sandbox, trade, swap, lend or deposit (Kamino Lend and similar), withdraw, check a sandbox's balance, holdings, rules or history, read program accounts or live views through a sandbox, or explain a sandbox refusal. Covers listing and selecting sandboxes, the discover → preview → invoke loop, program functions that plan a whole action, finding accounts, refusals and retries, sandbox-scoped reads, and a4 sandbox. Do not use for protocol steps, dev environments or app wallets; use arete-protocols or arete-programs for those.
 metadata:
-  version: "1.4.0"
+  version: "1.5.0"
   min-cli: ">=0.61.0"
 ---
 
@@ -57,7 +57,7 @@ the task is for.
 | `sandbox-none-granted`       | Nothing granted yet: ask the owner to grant this agent a sandbox           |
 | `sandbox-unknown`            | The `sandbox` you passed matches no grant: check `sandbox_list`            |
 | `sandbox-paused`             | Every grant is paused: tell the user; only the owner can resume            |
-| `sandbox-not-configured`     | The API cannot list grants (older server): pass a sandbox id               |
+| `sandbox-not-configured`     | Older server, cannot list grants: pass a known sandbox id as `sandbox`     |
 
 From a shell, `a4 sandbox list` and `a4 sandbox use <id|name>` do the same and
 share the saved choice with `a4 mcp` started in the same folder.
@@ -84,6 +84,33 @@ share the saved choice with `a4 mcp` started in the same folder.
 
 Always preview before invoking. Tell the user what the wallet would lose
 before you run anything they did not explicitly ask for.
+
+### Each preview stands alone
+
+A preview is one action, checked against the chain as it is now. It signs
+nothing and persists nothing: the next preview, `sandbox_holdings` and
+`sandbox_status` still see live on-chain state, not what an earlier preview
+would have left. `sandbox_preview` and `a4 sandbox preview` take one action
+each; do not invent a flag or argument that runs several steps together.
+
+So a passing deposit preview does not make a borrow, repay or withdraw
+preview pass on a wallet with no obligation: that preview still fails at
+plan. For a flow whose later step needs state an earlier step creates (a
+first deposit creating the obligation, then a borrow):
+
+1. preview the earlier step; once the user has authorized it, choose an
+   `idempotencyKey`, keep it, and pass it to `sandbox_invoke`;
+2. confirm it landed: the invoke result says so, or, after a timeout, a
+   lost response or an unclear result, `sandbox_action` with that same key
+   shows it landed (see Exactly once). Until then, a preview that still
+   finds no obligation does not mean the deposit failed: look it up
+   instead of running it again;
+3. only then preview the next step against the new chain state.
+
+Or use a wallet that already has that state on-chain.
+
+Never deposit just to make a later preview pass unless the user explicitly
+authorizes the token, market and amount.
 
 ## Actions
 
@@ -170,10 +197,12 @@ Kamino Lend (`KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD`) deposit:
   `withdraw` and `repay` also take `"max"`.
 - Kamino Vault `transactions.vault.*` take `mint` (`vault` optional); Kamino
   Farms `transactions.rewards.harvest` takes no input or a `mint`.
-- A deposit creates the obligation, the user metadata and the reserve's
-  farm state when they are missing, refreshes the reserves and the
-  obligation, and wraps SOL from the wallet for a SOL reserve. It works for
-  reserves with and without farms.
+- A deposit's planned transaction creates the obligation, the user
+  metadata and the reserve's farm state when they are missing, refreshes
+  the reserves and the obligation, and wraps SOL from the wallet for a SOL
+  reserve. It works for reserves with and without farms. Those accounts
+  exist only once the deposit lands: previewing it creates nothing (see
+  Each preview stands alone).
 - Preview with `action: "call"` first, as with any action. The preview's
   `plan` names the function and the slot it read.
 
@@ -271,11 +300,40 @@ baseline already covers creating your own token accounts and wrapping or
 unwrapping SOL. If a preview refuses a venue's program or instruction, try a
 venue the rules allow, or tell the owner what to enable.
 
+## Token accounts
+
+SPL Token and Token-2022 list `transactions.tokenAccount.createAssociated`,
+`transactions.tokenAccount.createWithSeed` and
+`transactions.tokenAccount.transferToOwner`. Read each one's `input` in
+`sandbox_rules` before calling it.
+
+- `transactions.tokenAccount.createAssociated`: the wallet's usual
+  associated token account. Give `mint`; `owner` and `payer` are the wallet
+  and can be left out. Prefer it unless a seeded address is required. For a
+  Token-2022 mint, the associated token program sizes the account from the
+  mint and initializes ImmutableOwner itself: there is nothing to add.
+- `transactions.tokenAccount.createWithSeed`: only when the user needs a
+  second wallet-owned token account beside the associated one. Give `seed`
+  (at most 32 bytes, not yet used for that token program) and `mint`.
+  `payer` and `owner` are the wallet and can be left out. Leave
+  `rentLamports` out: Arete reads the rent-exempt minimum from the chain.
+  For Token-2022, leave `space` out, and leave `immutableOwner` out (it adds
+  `initializeImmutableOwner`, refused unless the owner's rules name that
+  instruction). For a mint that needs room in each account, such as a
+  transfer-fee mint, pass `reserveExtensions: ["TransferFeeAmount"]`.
+
+The baseline lists these programs so their instructions can run, but grants
+none of their functions until the owner's rules name the function. A
+function the rules do not list is refused with
+`sandbox-function-not-allowlisted`.
+
 ## Exactly once
 
 Every `sandbox_invoke` runs under an idempotency key: pass your own
 (`idempotencyKey`, 1 to 128 characters) or use the generated one it returns.
-A key never runs twice.
+A key never runs twice. Pass your own, and keep it, whenever you will need
+to know whether the action ran: a generated key is lost with a lost
+response.
 
 After a timeout or a `retryable: true` error on `sandbox_invoke`, the action
 may have run. Before anything else, call `sandbox_action` with the
@@ -353,9 +411,16 @@ it names the a4 command or MCP tool to run. Before anything is built, the
 | `sandbox-plan-no-<kind>-for-mints`        | Nothing of that kind exists for those mints  |
 | `sandbox-plan-resolve-ambiguous`          | Pick one of the candidates and pass it       |
 | `sandbox-plan-jupiter-unavailable`        | Retry                                        |
+| `sandbox-plan-program-read-rate-limited`  | Wait, then retry, only if `retryable`        |
+
+`sandbox-plan-program-read-rate-limited`: a Program Read during plan was
+rate limited. With `retryable: true`, wait `retryAfterSeconds` (typically
+60) and retry the same preview. With `retryable: false`, do not retry the
+same call; report the refusal.
 
 A Kamino Lend withdraw, borrow or repay is refused when the wallet has no
-obligation in that market. Check that you named the intended market and look
+obligation in that market, even right after a passing deposit preview (a
+preview creates nothing). Check that you named the intended market and look
 for the obligation in `sandbox_holdings`, then report the refusal. Never
 deposit to make it pass unless the user explicitly authorizes the token,
 market and amount.
@@ -426,7 +491,14 @@ a4 version                                 # client version and API build, for b
 ```
 
 Each `a4 sandbox` command takes `--sandbox <id|name>` for that command
-alone.
+alone. A grant or permission refusal exits 77 (with `--json` the body is
+unchanged). Selection problems exit 1:
+
+- `sandbox-selection-required`: run `a4 sandbox list`, then
+  `a4 sandbox use <id|name>`, or pass `--sandbox <id|name>`.
+- `sandbox-not-configured`: the server cannot list grants, so listing and
+  names do not help. Pass `--sandbox <id>` with the sandbox id you were
+  given; if you have none, ask the owner for it.
 
 Holdings list SOL, tokens and program positions: decoded Kamino and Save
 obligations, volume accumulators and Kamino vault shares (`shareOf`).
