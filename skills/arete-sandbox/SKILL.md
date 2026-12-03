@@ -98,12 +98,13 @@ preview pass on a wallet with no obligation: that preview still fails at
 plan. For a flow whose later step needs state an earlier step creates (a
 first deposit creating the obligation, then a borrow):
 
-1. preview the earlier step and invoke it once the user has authorized it;
-2. confirm it landed: the invoke result says so, or, after a timeout or an
-   unclear result, `sandbox_action` with its `idempotencyKey` shows it
-   landed (see Exactly once). Until then, a preview that still finds no
-   obligation does not mean the deposit failed: look it up instead of
-   running it again;
+1. preview the earlier step; once the user has authorized it, choose an
+   `idempotencyKey`, keep it, and pass it to `sandbox_invoke`;
+2. confirm it landed: the invoke result says so, or, after a timeout, a
+   lost response or an unclear result, `sandbox_action` with that same key
+   shows it landed (see Exactly once). Until then, a preview that still
+   finds no obligation does not mean the deposit failed: look it up
+   instead of running it again;
 3. only then preview the next step against the new chain state.
 
 Or use a wallet that already has that state on-chain.
@@ -330,7 +331,9 @@ function the rules do not list is refused with
 
 Every `sandbox_invoke` runs under an idempotency key: pass your own
 (`idempotencyKey`, 1 to 128 characters) or use the generated one it returns.
-A key never runs twice.
+A key never runs twice. Pass your own, and keep it, whenever you will need
+to know whether the action ran: a generated key is lost with a lost
+response.
 
 After a timeout or a `retryable: true` error on `sandbox_invoke`, the action
 may have run. Before anything else, call `sandbox_action` with the
