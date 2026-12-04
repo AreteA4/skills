@@ -1,8 +1,8 @@
 ---
 name: arete-sandbox
-description: Act from an Arete sandbox, a funded Solana wallet the agent uses without holding its key, inside rules its owner signed. Use when the sandbox_* MCP tools are listed, or when the user asks the agent to choose a sandbox, trade, swap, lend or deposit (Kamino Lend and similar), withdraw, check a sandbox's balance, holdings, rules or history, read program accounts or live views through a sandbox, or explain a sandbox refusal. Covers listing and selecting sandboxes, the discover → preview → invoke loop, program functions that plan a whole action, finding accounts, refusals and retries, sandbox-scoped reads, and a4 sandbox. Do not use for protocol steps, dev environments or app wallets; use arete-protocols or arete-programs for those.
+description: Act from an Arete sandbox, a funded Solana wallet the agent uses without holding its key, inside rules its owner signed. Use when the sandbox_* MCP tools are listed, or when the user asks the agent to choose a sandbox, trade, swap, lend or deposit (Kamino Lend and similar), withdraw, check a sandbox's balance, holdings, rules or history, read program accounts or live views through a sandbox, or explain a sandbox refusal. Covers listing and selecting sandboxes, the discover → preview → invoke loop, chained previews of dependent steps, program functions that plan a whole action, finding accounts, refusals and retries, sandbox-scoped reads, and a4 sandbox. Do not use for protocol steps, dev environments or app wallets; use arete-protocols or arete-programs for those.
 metadata:
-  version: "1.5.0"
+  version: "1.6.0"
   min-cli: ">=0.61.0"
 ---
 
@@ -75,42 +75,118 @@ share the saved choice with `a4 mcp` started in the same folder.
    and `seeds` (computed locally), or `kind: "ata"` with `mint`.
    `sandbox_find_accounts` finds the account an action starts from (a pool,
    pair, reserve or vault) by the addresses it holds.
-4. `sandbox_preview` with the action and arguments. It runs every check and
-   signs nothing. It returns `pass` with what the wallet would lose, or the
-   refusal. With `pass: false` and no refusal, read `warnings[]` (see
-   Refusals).
+4. `sandbox_preview` with the action and arguments, or with `steps` for a
+   sequence whose later steps depend on earlier ones (see Chained preview).
+   It runs every check and signs nothing. It returns `pass` with what the
+   wallet would lose, or the refusal. With `pass: false` and no refusal,
+   read `warnings[]` (see Refusals).
 5. `sandbox_invoke` with the same arguments. It is the only tool that moves
    funds.
 
 Always preview before invoking. Tell the user what the wallet would lose
 before you run anything they did not explicitly ask for.
 
-### Each preview stands alone
+### Each single preview stands alone
 
-A preview is one action, checked against the chain as it is now. It signs
-nothing and persists nothing: the next preview, `sandbox_holdings` and
-`sandbox_status` still see live on-chain state, not what an earlier preview
-would have left. `sandbox_preview` and `a4 sandbox preview` take one action
-each; do not invent a flag or argument that runs several steps together.
+A single preview (`sandbox_preview` with `action` and `args`, or
+`a4 sandbox preview` with `--call`, `--invoke` or `--withdraw`) is one
+action, checked against the chain as it is now. It signs nothing and
+persists nothing: the next preview, `sandbox_holdings` and `sandbox_status`
+still see live on-chain state, not what an earlier preview would have left.
+So a passing deposit preview does not make a separate borrow, repay or
+withdraw preview pass on a wallet with no obligation: that preview still
+fails at plan.
 
-So a passing deposit preview does not make a borrow, repay or withdraw
-preview pass on a wallet with no obligation: that preview still fails at
-plan. For a flow whose later step needs state an earlier step creates (a
-first deposit creating the obligation, then a borrow):
+### Chained preview
 
-1. preview the earlier step; once the user has authorized it, choose an
-   `idempotencyKey`, keep it, and pass it to `sandbox_invoke`;
-2. confirm it landed: the invoke result says so, or, after a timeout, a
-   lost response or an unclear result, `sandbox_action` with that same key
-   shows it landed (see Exactly once). Until then, a preview that still
-   finds no obligation does not mean the deposit failed: look it up
-   instead of running it again;
-3. only then preview the next step against the new chain state.
+To answer "would this sequence work?" for steps that depend on each other
+(a first deposit creating the obligation, then a borrow), preview them as
+one chain, which spends nothing. `sandbox_preview` takes `steps` in place of
+`action` and `args`: 1 to 8 steps, each `{ "call": <args> }` or
+`{ "invoke": <args> }` with the args a single preview of that action takes.
+
+```json
+{
+  "steps": [
+    { "call": { "program": "<program>", "function": "transactions.obligation.deposit",
+                "input": { "mint": "<collateral mint>", "market": "<market>", "amount": { "ui": "1" } } } },
+    { "call": { "program": "<program>", "function": "transactions.obligation.borrow",
+                "input": { "mint": "<borrow mint>", "market": "<market>", "amount": { "ui": "50" } } } }
+  ]
+}
+```
+
+Step 0 runs on the sandbox's live chain state; each later step runs on the
+simulated state the steps before it left. From a shell:
+
+```bash
+a4 sandbox preview --chain steps.json
+a4 sandbox preview \
+  --step 'call:<program>/transactions.obligation.deposit=@deposit.json' \
+  --step 'call:<program>/transactions.obligation.borrow=@borrow.json'
+```
+
+- `--chain` takes a file of `{"steps": [...]}` or the array alone (a path,
+  `@FILE`, `-` for stdin, or inline JSON). The file holds only `steps`:
+  any other key is refused, not dropped.
+- `--step` is repeated once per step, in order: `call:PROGRAM/FUNCTION=INPUT`
+  (INPUT is JSON, `@FILE` or `-`; leave out `=INPUT` for a function without
+  input) or `invoke:ARGS` (the `--invoke` JSON, `@FILE` or `-`).
+- `--chain` and `--step` replace `--call`, `--invoke` and `--withdraw`.
+  They cannot be combined with those, with each other, or with
+  `--transaction-format`, `--compute-unit-limit` or `--compute-unit-price`:
+  put `transactionFormat`, `computeUnitLimit` or
+  `computeUnitPriceMicroLamports` in each step's args instead.
+- A withdraw has no chained form: a withdraw step is refused before
+  anything is sent.
+
+Each step in the answer has `status` (`passed`, `warned`, `failed` or
+`notRun`), `state` (`chain` or `simulated`), its own `requestId`
+(`<requestId>:<index>`) and the `preview` a single preview of it would
+return. The first step that does not pass, a warned one included, stops the
+chain: a failed step carries the refusal a single preview would return as
+`error` (with `httpStatus`), and the steps after it are `notRun`. Report
+which step stopped the chain and why.
+
+Nothing from a chain is signed, sent, recorded or applied, and a chain
+cannot be invoked or applied. `sandbox_invoke` and `a4 sandbox invoke` only
+ever take a single action (`a4 sandbox invoke` has no `--chain` or
+`--step`), and check it again on the wallet's real state.
+
+Each step counts as one preview against the sandbox's rate limit, charged
+together; if they do not all fit in what the minute has left, the chain is
+refused with `sandbox-rate-limited` and nothing is charged. A chain has
+about 40 s, its simulated state is capped at 256 accounts and 16 MiB, and a
+program's spend window applies to the chain as a whole. Its own refusals are
+listed under Refusals.
+
+`steps`, `--chain` and `--step` arrived in a4 0.64.0. When `sandbox_preview`
+does not list `steps` and `a4 sandbox preview --help` does not list
+`--chain`, do not invent them: preview one step at a time and, once the user
+authorizes it, run the earlier step as below before previewing the next.
+
+### Executing a sequence
+
+Only when the user has asked for the sequence to be executed for real, run
+each action on its own:
+
+1. preview the earlier step; choose an `idempotencyKey`, keep it, and pass
+   it to `sandbox_invoke`;
+2. confirm it `landed`. When the invoke returns `sent`, times out or loses
+   its response, look it up with `sandbox_action` by that key (see Exactly
+   once). Look again only while it is still `sent`. On `failed` or
+   `rejected`, stop and report the failure: do not wait for it to become
+   `landed`, and do not run the next step. While it is still `sent`, a
+   preview that finds no obligation does not mean the deposit failed: look
+   it up instead of running it again;
+3. only after `landed`, preview the next step against the new chain state,
+   then invoke it.
 
 Or use a wallet that already has that state on-chain.
 
-Never deposit just to make a later preview pass unless the user explicitly
-authorizes the token, market and amount.
+Never deposit or run an earlier step just to make a later preview pass
+unless the user explicitly authorizes running it: the token, market and
+amount.
 
 ## Actions
 
@@ -201,8 +277,9 @@ Kamino Lend (`KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD`) deposit:
   metadata and the reserve's farm state when they are missing, refreshes
   the reserves and the obligation, and wraps SOL from the wallet for a SOL
   reserve. It works for reserves with and without farms. Those accounts
-  exist only once the deposit lands: previewing it creates nothing (see
-  Each preview stands alone).
+  exist only once the deposit lands: a single preview creates nothing (see
+  Each single preview stands alone); a chain carries them to its later
+  steps.
 - Preview with `action: "call"` first, as with any action. The preview's
   `plan` names the function and the slot it read.
 
@@ -396,34 +473,59 @@ refused it), `failedStage` and `plan` (as far as it got). Follow its `hint`:
 it names the a4 command or MCP tool to run. Before anything is built, the
 `plan` stage checks the chain and refuses:
 
-| Code                                      | What to do                                   |
-| ----------------------------------------- | -------------------------------------------- |
-| `sandbox-plan-insufficient-token-balance` | Fund or wrap the token first                 |
-| `sandbox-plan-account-not-initialized`    | Run what `createdBy` names first             |
-| `sandbox-plan-pool-no-liquidity`          | Pick another pool                            |
-| `sandbox-plan-seat-not-claimed`           | Run `transactions.market.setUpTrader` first  |
-| `sandbox-plan-amount-below-minimum`       | Raise the amount to at least `minimumAmount` |
-| `sandbox-plan-resolve-account-missing`    | Fix the account you passed                   |
-| `sandbox-plan-resolve-wrong-program`      | Fix the account you passed                   |
-| `sandbox-plan-resolve-wrong-type`         | Fix the account you passed                   |
-| `sandbox-plan-resolve-mints-mismatch`     | Fix the account you passed                   |
-| `sandbox-plan-resolve-mint-missing`       | Give the mint                                |
-| `sandbox-plan-no-<kind>-for-mints`        | Nothing of that kind exists for those mints  |
-| `sandbox-plan-resolve-ambiguous`          | Pick one of the candidates and pass it       |
-| `sandbox-plan-jupiter-unavailable`        | Retry                                        |
-| `sandbox-plan-program-read-rate-limited`  | Wait, then retry, only if `retryable`        |
+| Code                                      | What to do                                    |
+| ----------------------------------------- | --------------------------------------------- |
+| `sandbox-plan-insufficient-token-balance` | Fund or wrap the token first                  |
+| `sandbox-plan-account-not-initialized`    | Chain what `createdBy` names before it        |
+| `sandbox-plan-pool-no-liquidity`          | Pick another pool                             |
+| `sandbox-plan-seat-not-claimed`           | Chain `transactions.market.setUpTrader` first |
+| `sandbox-plan-amount-below-minimum`       | Raise the amount to at least `minimumAmount`  |
+| `sandbox-plan-resolve-account-missing`    | Fix the account you passed                    |
+| `sandbox-plan-resolve-wrong-program`      | Fix the account you passed                    |
+| `sandbox-plan-resolve-wrong-type`         | Fix the account you passed                    |
+| `sandbox-plan-resolve-mints-mismatch`     | Fix the account you passed                    |
+| `sandbox-plan-resolve-mint-missing`       | Give the mint                                 |
+| `sandbox-plan-no-<kind>-for-mints`        | Nothing of that kind exists for those mints   |
+| `sandbox-plan-resolve-ambiguous`          | Pick one of the candidates and pass it        |
+| `sandbox-plan-jupiter-unavailable`        | Retry                                         |
+| `sandbox-plan-program-read-rate-limited`  | Wait, then retry, only if `retryable`         |
 
 `sandbox-plan-program-read-rate-limited`: a Program Read during plan was
 rate limited. With `retryable: true`, wait `retryAfterSeconds` (typically
 60) and retry the same preview. With `retryable: false`, do not retry the
 same call; report the refusal.
 
-A Kamino Lend withdraw, borrow or repay is refused when the wallet has no
-obligation in that market, even right after a passing deposit preview (a
-preview creates nothing). Check that you named the intended market and look
-for the obligation in `sandbox_holdings`, then report the refusal. Never
-deposit to make it pass unless the user explicitly authorizes the token,
-market and amount.
+`sandbox-plan-account-not-initialized` and `sandbox-plan-seat-not-claimed`
+name a step that must come first. To check the action without running that
+step, preview both as a chain; run the step only when the user authorizes
+it.
+
+A Kamino Lend withdraw, borrow or repay previewed on its own is refused when
+the wallet has no obligation in that market, even right after a passing
+single deposit preview (a single preview creates nothing). Check that you
+named the intended market and look for the obligation in
+`sandbox_holdings`. To check the deposit and the borrow together, preview
+them as a chain. Never deposit to make it pass unless the user explicitly
+authorizes the token, market and amount.
+
+A chained preview can be refused as a whole, or stop at one step, whose
+`error` is the refusal a single preview of it would return:
+
+| Code                                      | What to do                                                    |
+| ----------------------------------------- | ------------------------------------------------------------- |
+| `sandbox-preview-chain-invalid`           | Send 1 to 8 steps, each `{ call }` or `{ invoke }`            |
+| `sandbox-preview-chain-timeout`           | Retry after `retryAfterSeconds`, or send fewer steps          |
+| `sandbox-preview-chain-busy`              | Retry after `retryAfterSeconds`; nothing was charged          |
+| `sandbox-preview-chain-state-too-large`   | Send fewer or smaller steps                                   |
+| `sandbox-preview-chain-guard-unsupported` | This sandbox cannot chain: preview the steps one at a time    |
+| `sandbox-preview-chain-state-unsupported` | Preview that step on its own                                  |
+| `sandbox-preview-chain-cleanup-pending`   | Retry after `retryAfterSeconds`                               |
+| `sandbox-rate-limited`                    | The steps did not all fit in this minute; nothing was charged |
+
+`sandbox-intent-invalid` with reason
+`sandbox-preview-chain-fill-unsupported`: Arete cannot fill an account an
+earlier step creates in the same transaction; give that account in the
+step.
 
 Never try to get funds to an address the rules do not allow, change an
 authority or delegate, or split an action to slip under a limit.
@@ -485,6 +587,7 @@ a4 sandbox accounts <program> <Type> --field <field>=<address> [--any-order]
 a4 sandbox preview --call <program> <function> --input <json|@file>
 a4 sandbox preview --invoke <json|@file>
 a4 sandbox preview --withdraw <lamports>
+a4 sandbox preview --chain <file>          # dependent steps; or repeated --step (a4 0.64.0+)
 a4 sandbox invoke --call <program> <function> --input <json|@file>   # same flags as preview
 a4 sandbox action --idempotency-key <key>
 a4 version                                 # client version and API build, for bug reports
