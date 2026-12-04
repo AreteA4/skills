@@ -80,8 +80,10 @@ share the saved choice with `a4 mcp` started in the same folder.
    It runs every check and signs nothing. It returns `pass` with what the
    wallet would lose, or the refusal. With `pass: false` and no refusal,
    read `warnings[]` (see Refusals).
-5. `sandbox_invoke` with the same arguments. It is the only tool that moves
-   funds.
+5. `sandbox_invoke` with the same `action` and `args` as a passing single
+   preview. It is the only tool that moves funds. It never takes `steps`:
+   after a chained preview, run an authorized sequence one step at a time
+   (see Executing a sequence).
 
 Always preview before invoking. Tell the user what the wallet would lose
 before you run anything they did not explicitly ask for.
@@ -102,7 +104,8 @@ fails at plan.
 To answer "would this sequence work?" for steps that depend on each other
 (a first deposit creating the obligation, then a borrow), preview them as
 one chain, which spends nothing. `sandbox_preview` takes `steps` in place of
-`action` and `args`: 1 to 8 steps, each `{ "call": <args> }` or
+`action` and `args` (giving either of those beside `steps`, even as null, is
+refused; `sandbox` is fine): 1 to 8 steps, each `{ "call": <args> }` or
 `{ "invoke": <args> }` with the args a single preview of that action takes.
 
 ```json
@@ -140,13 +143,20 @@ a4 sandbox preview \
 - A withdraw has no chained form: a withdraw step is refused before
   anything is sent.
 
-Each step in the answer has `status` (`passed`, `warned`, `failed` or
-`notRun`), `state` (`chain` or `simulated`), its own `requestId`
-(`<requestId>:<index>`) and the `preview` a single preview of it would
-return. The first step that does not pass, a warned one included, stops the
-chain: a failed step carries the refusal a single preview would return as
-`error` (with `httpStatus`), and the steps after it are `notRun`. Report
-which step stopped the chain and why.
+Each step in the answer has `index`, `kind` and `status` (`passed`,
+`warned`, `failed` or `notRun`). The first step that does not pass, a warned
+one included, stops the chain, and the steps after it are `notRun`. The
+other fields depend on the status:
+
+- a step that ran has `state` (`chain` or `simulated`) and its own
+  `requestId` (`<requestId>:<index>`);
+- a passed or warned step has the `preview` a single preview of it would
+  return;
+- a failed step has `error`, the refusal a single preview would return, and
+  `httpStatus`, and may have no `preview`;
+- a `notRun` step may have nothing beyond `index`, `kind` and `status`.
+
+Report which step stopped the chain and why, and which steps did not run.
 
 Nothing from a chain is signed, sent, recorded or applied, and a chain
 cannot be invoked or applied. `sandbox_invoke` and `a4 sandbox invoke` only
