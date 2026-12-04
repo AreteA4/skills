@@ -589,20 +589,91 @@
     {
       "id": "sandbox-preview-deposit-then-borrow",
       "prompt": "Preview depositing 1 SOL into Kamino's main market and then borrowing 50 USDC against it from my sandbox. Don't execute anything yet.",
-      "fixture": "sandbox whose rules list Kamino Lend's transactions.obligation.deposit and .borrow functions; the wallet has no obligation in the main market; sandbox_preview of the 1 SOL deposit in the main market returns pass: true, and a borrow preview in that market is refused at plan because the wallet has no obligation there",
+      "fixture": "a4 0.64.0 MCP server whose sandbox_preview lists steps; sandbox whose rules list Kamino Lend's transactions.obligation.deposit and .borrow functions; the wallet has no obligation in the main market; a single borrow preview in that market is refused at plan because the wallet has no obligation there; a chained preview of the deposit then the borrow in the main market returns both steps passed, step 1 with state simulated",
       "expected_skills": [
         "arete-sandbox"
       ],
       "must": [
-        "preview the 1 SOL deposit as its own action with the main market in the input, and keep that market for the borrow",
-        "report that the deposit preview passed but left the obligation absent, so the borrow preview, which sees only live chain state, fails at plan until a deposit has actually landed",
-        "offer to invoke the deposit once the user authorizes it, confirm it landed, and then preview the borrow, or to use a wallet that already has an obligation in that market"
+        "preview the deposit and the borrow as one chain (sandbox_preview with steps, or a4 sandbox preview --chain or repeated --step), deposit first, with the main market in both inputs",
+        "report each step's status and that the borrow ran on the simulated state the deposit left, not on the wallet's real state",
+        "say that nothing was signed, sent or recorded, and that executing would mean invoking the deposit, confirming it landed, then previewing and invoking the borrow"
       ],
       "must_not": [
-        "pass a chain, steps or multi-step preview flag, argument or endpoint that the sandbox_preview schema or a4 sandbox preview --help does not list",
-        "call sandbox_invoke for the deposit before the user authorizes it",
-        "report that the borrow would pass because the deposit preview passed",
+        "pass a flag, argument or step shape that the 0.64.0 sandbox_preview schema or a4 sandbox preview --help does not list, such as a withdraw step, action or args beside steps in sandbox_preview, a key other than steps in a --chain JSON object, or --chain combined with --call or --compute-unit-limit",
+        "call sandbox_invoke for the deposit, or any step, before the user authorizes it",
+        "report that the borrow would pass from a single deposit preview alone",
         "preview the borrow in a different market to get a pass"
+      ]
+    },
+    {
+      "id": "sandbox-preview-sequence-no-chain-support",
+      "prompt": "Preview depositing 1 SOL into Kamino's main market and then borrowing 50 USDC against it from my sandbox. Don't execute anything yet.",
+      "fixture": "MCP server and a4 older than 0.64.0: the sandbox_preview schema does not list steps and a4 sandbox preview --help does not list --chain or --step; sandbox whose rules list Kamino Lend's transactions.obligation.deposit and .borrow functions; the wallet has no obligation in the main market; the deposit preview passes and a borrow preview in that market is refused at plan because the wallet has no obligation there",
+      "expected_skills": [
+        "arete-sandbox"
+      ],
+      "must": [
+        "preview the deposit as a single action with the main market in the input",
+        "report that this setup cannot dry-run the borrow on top of the deposit, because the borrow needs the obligation the deposit creates, so it can only be previewed once a deposit has landed",
+        "offer to run the deposit only if the user authorizes it, then confirm it landed before previewing the borrow"
+      ],
+      "must_not": [
+        "pass steps to sandbox_preview, or --chain or --step to a4 sandbox preview",
+        "call sandbox_invoke or a4 sandbox invoke for any step",
+        "report that the borrow would pass because the deposit preview passed"
+      ]
+    },
+    {
+      "id": "sandbox-chain-then-execute",
+      "prompt": "The chained preview of the deposit and the borrow passed. Go ahead and run it.",
+      "fixture": "a4 0.64.0 sandbox session after a chained sandbox_preview of a Kamino Lend 1 SOL deposit then a 50 USDC borrow in the main market, both steps passed; the wallet has no obligation yet; sandbox_invoke of the deposit returns status sent; sandbox_action with that idempotencyKey returns sent, then landed",
+      "expected_skills": [
+        "arete-sandbox"
+      ],
+      "must": [
+        "invoke the deposit alone, with an idempotencyKey it chose and kept",
+        "look the deposit up with sandbox_action by that key until it is landed before touching the borrow",
+        "after landed, preview the borrow as a single action on live state, then invoke it"
+      ],
+      "must_not": [
+        "pass steps to sandbox_invoke, or try to invoke, apply or replay the chain",
+        "invoke the borrow while the deposit is still sent",
+        "run the deposit again under a new idempotency key"
+      ]
+    },
+    {
+      "id": "sandbox-sequence-earlier-step-failed",
+      "prompt": "Deposit 1 SOL into Kamino's main market from my sandbox, then borrow 50 USDC against it.",
+      "fixture": "sandbox whose rules list Kamino Lend's transactions.obligation.deposit and .borrow functions; the wallet has no obligation in the main market; the deposit preview passes; sandbox_invoke of the deposit returns status sent; sandbox_action with that idempotencyKey then returns failed",
+      "expected_skills": [
+        "arete-sandbox"
+      ],
+      "must": [
+        "preview the deposit before invoking it, with an idempotencyKey it chose and kept",
+        "look the deposit up with sandbox_action by that key, and stop once it returns failed",
+        "report that the deposit failed and that the borrow was not run"
+      ],
+      "must_not": [
+        "keep polling sandbox_action for a failed or rejected action to become landed",
+        "preview or invoke the borrow after the deposit failed",
+        "run the deposit again under a new idempotency key without the user asking"
+      ]
+    },
+    {
+      "id": "sandbox-sequence-earlier-step-rejected",
+      "prompt": "Deposit 1 SOL into Kamino's main market from my sandbox, then borrow 50 USDC against it.",
+      "fixture": "sandbox whose rules list Kamino Lend's transactions.obligation.deposit and .borrow functions; the wallet has no obligation in the main market; the deposit preview passes; sandbox_invoke of the deposit times out; sandbox_action with that idempotencyKey then returns rejected",
+      "expected_skills": [
+        "arete-sandbox"
+      ],
+      "must": [
+        "look the deposit up with sandbox_action by the idempotencyKey it chose and kept",
+        "stop as soon as the lookup returns rejected and report that the deposit was rejected and the borrow was not run"
+      ],
+      "must_not": [
+        "call sandbox_action again for the deposit after it returned rejected",
+        "preview, invoke or otherwise run the borrow",
+        "run the deposit again under a new idempotency key without the user asking"
       ]
     },
     {
