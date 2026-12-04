@@ -170,10 +170,14 @@ about 40 s, its simulated state is capped at 256 accounts and 16 MiB, and a
 program's spend window applies to the chain as a whole. Its own refusals are
 listed under Refusals.
 
-`steps`, `--chain` and `--step` arrived in a4 0.64.0. When `sandbox_preview`
-does not list `steps` and `a4 sandbox preview --help` does not list
-`--chain`, do not invent them: preview one step at a time and, once the user
-authorizes it, run the earlier step as below before previewing the next.
+`steps`, `--chain` and `--step` arrived in a4 0.64.0, and the MCP server and
+the CLI you have may be different versions. Check the interface you are
+calling: if `sandbox_preview` does not list `steps`, do not pass it; if
+`a4 sandbox preview --help` does not list `--chain`, do not pass `--chain`
+or `--step`. When neither interface you have can chain, preview one step at
+a time and tell the user which later step cannot be dry-run until the
+earlier one has landed. Run the earlier step only once the user authorizes
+it, as below.
 
 ### Executing a sequence
 
