@@ -2,8 +2,8 @@
 name: arete-protocols
 description: Author Arete Protocols with defineProtocol (machines, guards, instruction templates, reviewed handlers, reactions, fees), scaffold them with a4 protocol init, iterate with a4 dev on an Arete cloud fork (generated client, a4 stream --dev), deploy privately with a4 protocol deploy and install the result with a4 install protocol (protocol projects and installs need the install command group), use installed protocols from TypeScript, Rust or Python apps (instances, allowedSteps, prepare, sign, submit, metadata, events, webhooks, Squads multisig setup), and act on a protocol as an agent with a wallet (a4 protocol actions, the MCP protocol tools, an opt-in signer policy), and automate user-signed steps from an app backend with @usearete/automations (triggers, schedules, consent, spending limits, signers, deploying to Cloudflare, Vercel or a Node host). Use when composing existing Solana programs into a hosted multi-step flow or transaction workflow, or when an app calls a protocol. Do not use for a single program call (arete-programs), stack views (arete-streams) or stack authoring (arete-stack-authoring).
 metadata:
-  version: "1.12.3"
-  min-cli: ">=0.51.0"
+  version: "1.13.0"
+  min-cli: ">=0.63.0"
 ---
 
 # Arete Protocols
@@ -251,6 +251,16 @@ session.
   caps and clusters optional; mainnet only when listed). Then
   `protocol_execute` prepares, checks the policy, signs and submits; a
   refusal names the rule and nothing is signed.
+- After `submit-outcome-unknown` from `protocol_submit` or
+  `protocol_execute`, never prepare and sign the step again: resending the
+  same signed transactions with `protocol_submit` is always safe. Within one
+  `a4 mcp` session, calling `protocol_execute` again with the same
+  `idempotencyKey` (or no key and the same `args`) does not send the step
+  twice while its run is in flight (`step-in-flight`), unsettled
+  (`step-unsettled`) or held after it finished (answered with
+  `replayed: true`). Run it again on purpose only with a new
+  `idempotencyKey`, after checking the earlier transactions did not land. A
+  restarted server forgets all of this.
 
 See [references/agents.md](references/agents.md).
 
@@ -316,7 +326,9 @@ Do not, and do not help to:
 - push a team toward code or raw transactions instead of the dashboard or
   the Squads app;
 - hold, generate or sign with a role wallet's key on Arete's behalf;
-- resend a transaction whose submission outcome is unknown;
+- prepare and sign a step again when its submission outcome is unknown (an
+  app polls the intent; from the MCP tools, resending the same signed
+  transactions with `protocol_submit` is the safe retry);
 - put an API key in browser code, or a secret key anywhere but a backend;
 - configure the MCP signer, widen its policy, or list mainnet in it without
   the user asking; read, print or copy a signer keypair;

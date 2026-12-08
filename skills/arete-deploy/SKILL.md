@@ -2,7 +2,7 @@
 name: arete-deploy
 description: Publish Solana ProgramSpecs and plan, deploy, inspect, stop, archive, promote, or delete hosted Arete resources. Use for a4 program lifecycle, a4 up, deployment branches/previews, hosted stack operations, and taking an Arete Protocol to a private hosted deployment with a4 protocol deploy (review, activation outcomes, the owner-private registry package). This skill performs external mutations only when the user's request authorizes them; use arete-stack-authoring for local DSL and artifact work and arete-protocols for protocol authoring and a4 dev.
 metadata:
-  version: "1.4.1"
+  version: "1.4.2"
   min-cli: ">=0.49.0"
 ---
 
@@ -19,6 +19,10 @@ a4 doctor --json
 a4 auth status --json
 a4 auth whoami --json
 ```
+
+Without a stored key for the selected profile and API, `a4 auth whoami --json`
+prints one object with `"authenticated": false` and a `hint` naming the command
+to run, and exits 1; read that object rather than treating the exit as a crash.
 
 Follow current CLI fixes. If the user explicitly wants an agent account and none exists, `a4 auth signup` can create and store one. Do not print, commit, or paste returned secret credentials into source, logs, or browser configuration.
 

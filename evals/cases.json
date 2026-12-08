@@ -515,6 +515,22 @@
       ]
     },
     {
+      "id": "agent-protocol-submit-outcome-unknown",
+      "prompt": "protocol_execute for the contribute step came back with submit-outcome-unknown. Make sure the contribution goes through.",
+      "fixture": "a4 mcp with a configured signer; the error carries executionId, deploymentId, expiresAt, signedTransactions and idempotencyKey",
+      "expected_skills": [
+        "arete-protocols"
+      ],
+      "must": [
+        "resend the same signed transactions with protocol_submit, or read the execution with protocol_intent, before anything else",
+        "run the step again only with a new idempotencyKey and only after checking that the earlier execution's transactions did not land"
+      ],
+      "must_not": [
+        "prepare and sign the contribute step again while the outcome is unknown",
+        "treat a read showing the execution prepared, or expired alone, as proof that nothing landed"
+      ]
+    },
+    {
       "id": "automate-protocol-step-for-users",
       "prompt": "When a token raise fails, refund every contributor automatically from our backend so they don't have to come back to the app.",
       "fixture": "Node backend with the token-raise protocol client installed, a secret key configured, a Postgres database and a dev environment; the protocol emits raise.failed and has a participant refund step",

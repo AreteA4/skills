@@ -82,3 +82,15 @@ Template codes inside `errors` (`path` ends in `/build/instructions/<i>/...`):
 | `transaction-entitlement-required` | The account can't use the managed transaction gateway | See `a4 auth whoami` |
 | `execution_intent_expired` | Prepared too long ago | Prepare again |
 | `idempotency_key_conflict` | The idempotency key was used for a different request | Use a new key |
+
+## MCP `protocol_submit` and `protocol_execute`
+
+These are errors from `a4 mcp`, all with `"retryable": false`. See
+[agents.md](agents.md#when-the-submits-answer-is-lost).
+
+| Code | Cause | Fix |
+|---|---|---|
+| `submit-outcome-unknown` | The submit's answer was lost and one read could not show the API took it (carries `executionId`, `deploymentId`, `expiresAt`, `project` for an `a4 dev` execution, and from `protocol_execute` `signedTransactions` and `idempotencyKey`) | Never prepare and sign the step again. Resend the same signed transactions with `protocol_submit`; run the step again only with a new `idempotencyKey` after checking its transactions did not land |
+| `step-in-flight` | `protocol_execute` is already running this step for this signer (carries `executionId` once prepared) | Wait; read the execution with `protocol_intent` |
+| `step-unsettled` | An earlier run of this step ended unsettled and this call does not match it | Read it with `protocol_intent` (or resend its signed transactions with `protocol_submit`) until it is final |
+| `idempotency-key-reused` | The `idempotencyKey` already names a run of this step with other `args` | Pass a new key, or the original `args` |

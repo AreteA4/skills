@@ -2,7 +2,7 @@
 name: arete
 description: Discover and install exact Arete stacks, program SDKs or protocols for a Solana application. Installing needs the install command group; without it, read the explored descriptor and act through a sandbox instead. Use for generic Arete setup, capability discovery, choosing between a stack, a standalone program SDK, a composed stack, or a protocol, or managing arete.toml dependencies. For view code use arete-streams; for program operations use arete-programs; for multi-step app flows and transaction workflows across programs, for running them locally with a4 dev, for an agent acting on a protocol with its own wallet, and for a backend automating protocol steps for users, use arete-protocols; for Rust stack definitions or composing stacks use arete-stack-authoring; for hosted publication or deployment use arete-deploy.
 metadata:
-  version: "1.10.3"
+  version: "1.11.0"
   min-cli: ">=0.42.0"
 ---
 
@@ -72,7 +72,11 @@ search only, `--fields a,b` for specific keys, and pass a page's `nextCursor` ba
 returns an overview of the first programs and stacks. The MCP `search_catalog`,
 `list_catalog_vocabulary`, `explore_stacks`, and `explore_programs` tools are
 brief the same way; pass `full: true` for more, or `fields` on every tool except
-`list_catalog_vocabulary`, which only takes `full`.
+`list_catalog_vocabulary`, which only takes `full`. A field name no result can
+carry is refused rather than silently dropped: the CLI exits 1 with an error
+that lists the valid names, and the MCP tools answer with an invalid-params
+error whose data lists `unknownFields` and `validFields`. A key only some
+results carry is not an error.
 
 Read each result's coverage modes, then route by what the application needs:
 
@@ -126,7 +130,8 @@ as proof that an unreported mode is available.
 For reviewed protocol context and callable operation semantics, use the
 knowledge layer when available. `a4 know search` and `a4 know concepts` (MCP
 `search_knowledge` and `list_concepts`) are brief by default; add `--full`
-(`full: true`) for every field, or `--fields` (`fields`) on search:
+(`full: true`) for every field (`score`, `coverageVia`), or `--fields`
+(`fields`) on search, where `coverage_via` also selects `coverageVia`:
 
 ```bash
 a4 know search --query "<intent>" --json
@@ -194,6 +199,34 @@ a4 stack compose --name <name> --live <stack-ref> --program <program-ref> --inst
 ```
 
 This writes `[authoring.stacks.<name>]` in `arete.toml`, declares the stack as a dependency with the SDK target you pass (`--ts`, `--rust`, or `--python`, as for `a4 install`), and installs it. The programs the views index come with them, as their stack's program SDKs. A composed stack does not carry a source stack's stack extension, such as its `read` functions. For view selection, local files, deployment, and limits, use `arete-stack-authoring`.
+
+## MCP Tool Deadlines
+
+No `a4 mcp` tool call waits on the network forever. Read the error's `data`
+before retrying:
+
+- **One request stalled.** A registry, catalog, knowledge or account request,
+  or opening a stack connection with `connect`, fails after 30 s with a
+  JSON-RPC error that reads `request to <origin> timed out after 30s` (for
+  `connect`, `opening the connection to <origin> did not finish within 30s`)
+  and `{"code": "request-timeout", "retryable": true}`. Retry it.
+- **The account writes are the exception.** `rename_agent` and
+  `create_claim_link` may have been applied before their reply stalled, so
+  their timeout carries `"retryable": false`. Check `account_status`
+  (`display_name`, `claimState`) before running them again.
+- **The whole call ran too long.** A tool call fails after its bound with
+  `<tool> did not finish within <bound>` and
+  `{"code": "tool-timeout", "retryable": true}` (`false` for a tool that
+  changes something: check the state before running it again). The bound is
+  60 s, except `read_view` 90 s, `sandbox_preview` 300 s, `protocol_prepare`
+  240 s, `squads_attach` 150 s, other `sandbox_*`, `protocol_*` and
+  `squads_*` tools 120 s, `dev_*` 300 s, and `dev_capture` and `dev_scenario`
+  15 minutes.
+- **Tools that sign or send** (`sandbox_invoke`, `protocol_submit`,
+  `protocol_execute`, `dev_step`) have no call bound, so an action in flight
+  is never cut off with a retryable error. Recover them as their skills say:
+  `arete-sandbox` for `sandbox_invoke`, `arete-protocols` for
+  `protocol_submit` and `protocol_execute`.
 
 ## Source-of-Truth Order
 
